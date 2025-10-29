@@ -1,11 +1,14 @@
+mod day_night;
 mod tilemap;
 
 use bevy::prelude::*;
+use day_night::DayNightPlugin;
 use tilemap::{TilemapConfig, TilemapPlugin};
 
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        .add_plugins(DayNightPlugin::new(160.0))
         .add_plugins(TilemapPlugin::new(TilemapConfig {
             width: 32,
             height: 32,
@@ -35,7 +38,7 @@ fn setup_camera(mut commands: Commands, config: Res<TilemapConfig>) {
 }
 
 #[derive(Component)]
-struct PanCamera;
+pub struct PanCamera;
 
 fn pan_camera(
     keyboard: Res<ButtonInput<KeyCode>>,
