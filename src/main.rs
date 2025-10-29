@@ -13,7 +13,11 @@ fn main() {
 fn setup_camera(mut commands: Commands) {
     commands.insert_resource(ClearColor(Color::rgb(0.04, 0.05, 0.08)));
     commands.spawn(Camera2dBundle {
-        transform: Transform::from_xyz(0.0, 200.0, 1000.0),
+        transform: Transform::from_xyz(0.0, 0.0, 1000.0),
+        projection: OrthographicProjection {
+            scale: 1.6,
+            ..default()
+        },
         ..default()
     });
 }
