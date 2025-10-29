@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use bevy::sprite::{SpriteSheetBundle, TextureAtlas, TextureAtlasLayout};
+use bevy::sprite::{Anchor, SpriteSheetBundle, TextureAtlas, TextureAtlasLayout};
 use rand::prelude::*;
 use std::ops::RangeInclusive;
 
@@ -16,6 +16,7 @@ pub struct TilemapConfig {
     pub height: usize,
     pub watering_holes: usize,
     pub watering_hole_radius: RangeInclusive<usize>,
+    pub tree_density: f32,
 }
 
 impl Default for TilemapConfig {
@@ -25,6 +26,7 @@ impl Default for TilemapConfig {
             height: 12,
             watering_holes: 3,
             watering_hole_radius: 2..=3,
+            tree_density: 0.035,
         }
     }
 }
@@ -60,13 +62,14 @@ enum TileKind {
 }
 
 #[derive(Resource)]
-struct TileAtlases {
+struct TileAssets {
     layout: Handle<TextureAtlasLayout>,
     grass_texture: Handle<Image>,
     water_texture: Handle<Image>,
+    tree_texture: Handle<Image>,
 }
 
-impl TileAtlases {
+impl TileAssets {
     fn texture_for(&self, tile: TileKind) -> Handle<Image> {
         match tile {
             TileKind::Grass => self.grass_texture.clone(),
@@ -97,20 +100,24 @@ fn load_tile_atlases(
 
     let grass_texture = asset_server.load("tiles/terrain1_256x128.png");
     let water_texture = asset_server.load("tiles/water_256x128.png");
+    let tree_texture = asset_server.load("sprites/tree.png");
 
-    commands.insert_resource(TileAtlases {
+    commands.insert_resource(TileAssets {
         layout,
         grass_texture,
         water_texture,
+        tree_texture,
     });
 }
 
-fn spawn_tile_map(mut commands: Commands, atlases: Res<TileAtlases>, config: Res<TilemapConfig>) {
+fn spawn_tile_map(mut commands: Commands, assets: Res<TileAssets>, config: Res<TilemapConfig>) {
     if config.width == 0 || config.height == 0 {
         return;
     }
 
     let tiles = generate_tiles(&config);
+    let mut rng = thread_rng();
+    let tree_density = config.tree_density.clamp(0.0, 1.0) as f64;
 
     let map_origin_x = (config.width as f32 - 1.0) / 2.0;
     let map_origin_y = (config.height as f32 - 1.0) / 2.0;
@@ -128,14 +135,33 @@ fn spawn_tile_map(mut commands: Commands, atlases: Res<TileAtlases>, config: Res
             let transform = Transform::from_translation(Vec3::new(world_x, world_y, 0.0));
 
             commands.spawn(SpriteSheetBundle {
-                texture: atlases.texture_for(tile_kind),
+                texture: assets.texture_for(tile_kind),
                 atlas: TextureAtlas {
-                    layout: atlases.layout.clone(),
-                    index: atlases.index_for(tile_kind),
+                    layout: assets.layout.clone(),
+                    index: assets.index_for(tile_kind),
                 },
                 transform,
                 ..default()
             });
+
+            if matches!(tile_kind, TileKind::Grass) && rng.gen_bool(tree_density) {
+                let mut tree_transform = Transform::from_translation(Vec3::new(
+                    world_x,
+                    world_y + TILE_HEIGHT * 0.25,
+                    10.0,
+                ));
+                tree_transform.scale = Vec3::splat(0.6);
+
+                commands.spawn(SpriteBundle {
+                    texture: assets.tree_texture.clone(),
+                    sprite: Sprite {
+                        anchor: Anchor::BottomCenter,
+                        ..default()
+                    },
+                    transform: tree_transform,
+                    ..default()
+                });
+            }
         }
     }
 }

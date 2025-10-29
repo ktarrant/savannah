@@ -10,6 +10,7 @@ fn main() {
             width: 32,
             height: 32,
             watering_holes: 4,
+            tree_density: 0.02,
             ..Default::default()
         }))
         .add_systems(Startup, setup_camera)
