@@ -227,3 +227,104 @@ fn carve_watering_hole(
 fn tile_index(x: usize, y: usize, width: usize) -> usize {
     y * width + x
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_config(width: usize, height: usize) -> TilemapConfig {
+        TilemapConfig {
+            width,
+            height,
+            watering_holes: 0,
+            watering_hole_radius: 0..=0,
+            tree_density: 0.0,
+        }
+    }
+
+    #[test]
+    fn tile_index_linearizes_coordinates() {
+        let width = 7;
+        assert_eq!(tile_index(0, 0, width), 0);
+        assert_eq!(tile_index(3, 0, width), 3);
+        assert_eq!(tile_index(0, 1, width), width);
+        assert_eq!(tile_index(6, 4, width), 6 + width * 4);
+    }
+
+    #[test]
+    fn carve_watering_hole_marks_disc_area() {
+        let mut tiles = vec![TileKind::Grass; 25];
+        let config = test_config(5, 5);
+
+        carve_watering_hole(&mut tiles, &config, 2, 2, 1);
+
+        let expected_water_positions = [
+            (2, 2),
+            (1, 2),
+            (3, 2),
+            (2, 1),
+            (2, 3),
+        ];
+
+        for &(x, y) in &expected_water_positions {
+            let index = tile_index(x, y, config.width);
+            assert!(matches!(tiles[index], TileKind::Water));
+        }
+
+        assert!(matches!(
+            tiles[tile_index(0, 0, config.width)],
+            TileKind::Grass
+        ));
+    }
+
+    #[test]
+    fn carve_watering_hole_handles_edges() {
+        let mut tiles = vec![TileKind::Grass; 9];
+        let config = test_config(3, 3);
+
+        carve_watering_hole(&mut tiles, &config, 0, 0, 2);
+
+        let expected_water_positions = [
+            (0, 0),
+            (1, 0),
+            (0, 1),
+            (1, 1),
+            (2, 0),
+            (0, 2),
+        ];
+
+        for &(x, y) in &expected_water_positions {
+            let index = tile_index(x, y, config.width);
+            assert!(matches!(tiles[index], TileKind::Water));
+        }
+    }
+
+    #[test]
+    fn generate_tiles_all_grass_when_radius_zero() {
+        let config = TilemapConfig {
+            width: 6,
+            height: 6,
+            watering_holes: 10,
+            watering_hole_radius: 0..=0,
+            tree_density: 0.5,
+        };
+
+        let tiles = generate_tiles(&config);
+        assert_eq!(tiles.len(), config.width * config.height);
+        assert!(tiles
+            .iter()
+            .all(|tile| matches!(tile, TileKind::Grass)));
+    }
+
+    #[test]
+    fn generate_tiles_respects_zero_dimensions() {
+        let config = TilemapConfig {
+            width: 0,
+            height: 5,
+            ..test_config(0, 0)
+        };
+
+        let tiles = generate_tiles(&config);
+        assert!(tiles.is_empty());
+    }
+}
