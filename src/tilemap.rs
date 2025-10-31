@@ -8,7 +8,7 @@ use std::ops::RangeInclusive;
 const TILE_WIDTH: f32 = 256.0;
 const TILE_HEIGHT: f32 = 128.0;
 const ATLAS_COLUMNS: usize = 6;
-const ATLAS_ROWS: usize = 3;
+const ATLAS_ROWS: usize = 5;
 const GRASS_TILE_INDEX: usize = 0;
 const WATER_TILE_INDEX: usize = 0;
 
@@ -18,6 +18,9 @@ pub struct GrassGrowthSettings {
     pub max_grass_length: f32,
     pub min_water_content: f32,
     pub water_decay_per_tile: f32,
+    pub high_water_threshold: f32,
+    pub short_length_ratio: f32,
+    pub medium_length_ratio: f32,
 }
 
 impl Default for GrassGrowthSettings {
@@ -27,6 +30,9 @@ impl Default for GrassGrowthSettings {
             max_grass_length: 1.0,
             min_water_content: 0.18,
             water_decay_per_tile: 0.18,
+            high_water_threshold: 0.55,
+            short_length_ratio: 0.35,
+            medium_length_ratio: 0.7,
         }
     }
 }
@@ -36,6 +42,41 @@ impl GrassGrowthSettings {
         let min_length = self.max_grass_length * 0.25;
         (min_length + water_content * (self.max_grass_length - min_length))
             .clamp(0.0, self.max_grass_length)
+    }
+
+    fn sprite_index_for(&self, grass: &GrassTile) -> usize {
+        let stage = self.length_stage(grass.grass_length);
+        let (row, column) = if grass.water_content >= self.high_water_threshold {
+            match stage {
+                GrassLengthStage::Short => (0, 0),
+                GrassLengthStage::Medium => (0, 1),
+                GrassLengthStage::Long => (0, 2),
+            }
+        } else {
+            match stage {
+                GrassLengthStage::Short => (4, 2),
+                GrassLengthStage::Medium => (4, 1),
+                GrassLengthStage::Long => (4, 0),
+            }
+        };
+
+        atlas_index(row, column)
+    }
+
+    fn length_stage(&self, length: f32) -> GrassLengthStage {
+        let ratio = if self.max_grass_length <= f32::EPSILON {
+            0.0
+        } else {
+            (length / self.max_grass_length).clamp(0.0, 1.0)
+        };
+
+        if ratio < self.short_length_ratio {
+            GrassLengthStage::Short
+        } else if ratio < self.medium_length_ratio {
+            GrassLengthStage::Medium
+        } else {
+            GrassLengthStage::Long
+        }
     }
 }
 
@@ -52,6 +93,13 @@ pub struct TilemapConfig {
 pub struct GrassTile {
     pub water_content: f32,
     pub grass_length: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GrassLengthStage {
+    Short,
+    Medium,
+    Long,
 }
 
 impl Default for TilemapConfig {
@@ -178,22 +226,31 @@ fn spawn_tile_map(
 
             let transform = Transform::from_translation(Vec3::new(world_x, world_y, 0.0));
 
+            let mut grass_tile = None;
+            let mut atlas_index = assets.index_for(tile_kind);
+
+            if matches!(tile_kind, TileKind::Grass) {
+                let content = water_content[index];
+                let grass = GrassTile {
+                    water_content: content,
+                    grass_length: settings.initial_grass_length(content),
+                };
+                atlas_index = settings.sprite_index_for(&grass);
+                grass_tile = Some(grass);
+            }
+
             let mut entity = commands.spawn(SpriteSheetBundle {
                 texture: assets.texture_for(tile_kind),
                 atlas: TextureAtlas {
                     layout: assets.layout.clone(),
-                    index: assets.index_for(tile_kind),
+                    index: atlas_index,
                 },
                 transform,
                 ..default()
             });
 
-            if matches!(tile_kind, TileKind::Grass) {
-                let content = water_content[index];
-                entity.insert(GrassTile {
-                    water_content: content,
-                    grass_length: settings.initial_grass_length(content),
-                });
+            if let Some(grass) = grass_tile {
+                entity.insert(grass);
             }
 
             if matches!(tile_kind, TileKind::Grass) && rng.gen_bool(tree_density) {
@@ -358,11 +415,15 @@ fn xy_from_index(index: usize, width: usize) -> (usize, usize) {
     (index % width, index / width)
 }
 
+const fn atlas_index(row: usize, column: usize) -> usize {
+    row * ATLAS_COLUMNS + column
+}
+
 fn grow_grass(
     time: Res<Time>,
     sun: Res<SunLight>,
     settings: Res<GrassGrowthSettings>,
-    mut query: Query<&mut GrassTile>,
+    mut query: Query<(&mut GrassTile, &mut TextureAtlas)>,
 ) {
     let delta = time.delta_seconds();
     if delta <= 0.0 {
@@ -371,9 +432,14 @@ fn grow_grass(
 
     let brightness = sun.brightness.clamp(0.0, 1.0);
 
-    for mut grass in &mut query {
+    for (mut grass, mut atlas) in &mut query {
         let growth = settings.base_growth_rate * grass.water_content * brightness * delta;
         grass.grass_length = (grass.grass_length + growth).clamp(0.0, settings.max_grass_length);
+
+        let desired_index = settings.sprite_index_for(&grass);
+        if atlas.index != desired_index {
+            atlas.index = desired_index;
+        }
     }
 }
 
@@ -494,6 +560,36 @@ mod tests {
             water_levels
                 .iter()
                 .all(|level| (level - settings.min_water_content).abs() < f32::EPSILON)
+        );
+    }
+
+    #[test]
+    fn sprite_index_for_high_water_long_grass() {
+        let settings = GrassGrowthSettings::default();
+        let grass = GrassTile {
+            water_content: 0.9,
+            grass_length: settings.max_grass_length,
+        };
+
+        assert_eq!(
+            settings.sprite_index_for(&grass),
+            atlas_index(0, 2),
+            "Expected long, well-watered grass to use row 0 column 2"
+        );
+    }
+
+    #[test]
+    fn sprite_index_for_low_water_short_grass() {
+        let settings = GrassGrowthSettings::default();
+        let grass = GrassTile {
+            water_content: settings.min_water_content,
+            grass_length: settings.max_grass_length * 0.1,
+        };
+
+        assert_eq!(
+            settings.sprite_index_for(&grass),
+            atlas_index(4, 2),
+            "Expected short, dry grass to use row 4 column 2"
         );
     }
 }
