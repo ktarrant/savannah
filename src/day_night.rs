@@ -8,6 +8,22 @@ use crate::PanCamera;
 
 const OVERLAY_MESH_SIZE: f32 = 10_000.0;
 
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct SunLight {
+    pub brightness: f32,
+}
+
+impl Default for SunLight {
+    fn default() -> Self {
+        Self { brightness: 1.0 }
+    }
+}
+
+#[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone, Copy)]
+pub enum DayNightSystemSet {
+    Update,
+}
+
 pub struct DayNightPlugin {
     cycle_duration: f32,
 }
@@ -33,6 +49,8 @@ impl Plugin for DayNightPlugin {
                 elapsed: 0.0,
                 cycle_duration: self.cycle_duration,
             })
+            .insert_resource(SunLight::default())
+            .configure_sets(Update, DayNightSystemSet::Update)
             .add_systems(Startup, spawn_overlay)
             .add_systems(
                 Update,
@@ -40,8 +58,10 @@ impl Plugin for DayNightPlugin {
                     advance_time_of_day,
                     update_overlay_tint,
                     sync_overlay_with_camera,
+                    update_sunlight,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(DayNightSystemSet::Update),
             );
     }
 }
@@ -143,6 +163,10 @@ fn sync_overlay_with_camera(
     overlay_transform.translation.z = 50.0;
 }
 
+fn update_sunlight(cycle: Res<TimeOfDay>, mut sun_light: ResMut<SunLight>) {
+    sun_light.brightness = sun_brightness_for_progress(cycle.progress());
+}
+
 fn tint_for_progress(progress: f32) -> Vec4 {
     let p = progress.rem_euclid(1.0);
 
@@ -173,6 +197,22 @@ fn tint_for_progress(progress: f32) -> Vec4 {
     };
 
     lerp_linear_rgba(start, end, t.clamp(0.0, 1.0))
+}
+
+fn sun_brightness_for_progress(progress: f32) -> f32 {
+    let p = progress.rem_euclid(1.0);
+
+    let (start, end, t) = if p < 0.25 {
+        (0.2, 0.8, p / 0.25)
+    } else if p < 0.5 {
+        (0.8, 1.0, (p - 0.25) / 0.25)
+    } else if p < 0.75 {
+        (1.0, 0.45, (p - 0.5) / 0.25)
+    } else {
+        (0.45, 0.2, (p - 0.75) / 0.25)
+    };
+
+    start + (end - start) * t.clamp(0.0, 1.0)
 }
 
 fn color_linear_rgba(r: f32, g: f32, b: f32, a: f32) -> Vec4 {

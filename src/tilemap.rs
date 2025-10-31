@@ -1,6 +1,8 @@
+use crate::day_night::{DayNightSystemSet, SunLight};
 use bevy::prelude::*;
 use bevy::sprite::{Anchor, SpriteSheetBundle, TextureAtlas, TextureAtlasLayout};
 use rand::prelude::*;
+use std::collections::VecDeque;
 use std::ops::RangeInclusive;
 
 const TILE_WIDTH: f32 = 256.0;
@@ -10,6 +12,33 @@ const ATLAS_ROWS: usize = 3;
 const GRASS_TILE_INDEX: usize = 0;
 const WATER_TILE_INDEX: usize = 0;
 
+#[derive(Resource, Clone)]
+pub struct GrassGrowthSettings {
+    pub base_growth_rate: f32,
+    pub max_grass_length: f32,
+    pub min_water_content: f32,
+    pub water_decay_per_tile: f32,
+}
+
+impl Default for GrassGrowthSettings {
+    fn default() -> Self {
+        Self {
+            base_growth_rate: 0.12,
+            max_grass_length: 1.0,
+            min_water_content: 0.18,
+            water_decay_per_tile: 0.18,
+        }
+    }
+}
+
+impl GrassGrowthSettings {
+    fn initial_grass_length(&self, water_content: f32) -> f32 {
+        let min_length = self.max_grass_length * 0.25;
+        (min_length + water_content * (self.max_grass_length - min_length))
+            .clamp(0.0, self.max_grass_length)
+    }
+}
+
 #[derive(Clone, Resource)]
 pub struct TilemapConfig {
     pub width: usize,
@@ -17,6 +46,12 @@ pub struct TilemapConfig {
     pub watering_holes: usize,
     pub watering_hole_radius: RangeInclusive<usize>,
     pub tree_density: f32,
+}
+
+#[derive(Component, Debug)]
+pub struct GrassTile {
+    pub water_content: f32,
+    pub grass_length: f32,
 }
 
 impl Default for TilemapConfig {
@@ -51,7 +86,9 @@ impl Default for TilemapPlugin {
 impl Plugin for TilemapPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(self.config.clone());
+        app.insert_resource(GrassGrowthSettings::default());
         app.add_systems(Startup, (load_tile_atlases, spawn_tile_map).chain());
+        app.add_systems(Update, grow_grass.after(DayNightSystemSet::Update));
     }
 }
 
@@ -110,12 +147,18 @@ fn load_tile_atlases(
     });
 }
 
-fn spawn_tile_map(mut commands: Commands, assets: Res<TileAssets>, config: Res<TilemapConfig>) {
+fn spawn_tile_map(
+    mut commands: Commands,
+    assets: Res<TileAssets>,
+    config: Res<TilemapConfig>,
+    settings: Res<GrassGrowthSettings>,
+) {
     if config.width == 0 || config.height == 0 {
         return;
     }
 
     let tiles = generate_tiles(&config);
+    let water_content = compute_water_content(&config, &settings, &tiles);
     let mut rng = thread_rng();
     let tree_density = config.tree_density.clamp(0.0, 1.0) as f64;
 
@@ -124,7 +167,8 @@ fn spawn_tile_map(mut commands: Commands, assets: Res<TileAssets>, config: Res<T
 
     for y in 0..config.height {
         for x in 0..config.width {
-            let tile_kind = tiles[tile_index(x, y, config.width)];
+            let index = tile_index(x, y, config.width);
+            let tile_kind = tiles[index];
 
             let grid_x = x as f32 - map_origin_x;
             let grid_y = y as f32 - map_origin_y;
@@ -134,7 +178,7 @@ fn spawn_tile_map(mut commands: Commands, assets: Res<TileAssets>, config: Res<T
 
             let transform = Transform::from_translation(Vec3::new(world_x, world_y, 0.0));
 
-            commands.spawn(SpriteSheetBundle {
+            let mut entity = commands.spawn(SpriteSheetBundle {
                 texture: assets.texture_for(tile_kind),
                 atlas: TextureAtlas {
                     layout: assets.layout.clone(),
@@ -143,6 +187,14 @@ fn spawn_tile_map(mut commands: Commands, assets: Res<TileAssets>, config: Res<T
                 transform,
                 ..default()
             });
+
+            if matches!(tile_kind, TileKind::Grass) {
+                let content = water_content[index];
+                entity.insert(GrassTile {
+                    water_content: content,
+                    grass_length: settings.initial_grass_length(content),
+                });
+            }
 
             if matches!(tile_kind, TileKind::Grass) && rng.gen_bool(tree_density) {
                 let mut tree_transform = Transform::from_translation(Vec3::new(
@@ -198,6 +250,80 @@ fn generate_tiles(config: &TilemapConfig) -> Vec<TileKind> {
     tiles
 }
 
+fn compute_water_content(
+    config: &TilemapConfig,
+    settings: &GrassGrowthSettings,
+    tiles: &[TileKind],
+) -> Vec<f32> {
+    let tile_count = tiles.len();
+    if tile_count == 0 || config.width == 0 || config.height == 0 {
+        return Vec::new();
+    }
+
+    let mut water = vec![settings.min_water_content; tile_count];
+    let mut distances = vec![usize::MAX; tile_count];
+    let mut queue = VecDeque::new();
+
+    for (index, tile) in tiles.iter().enumerate() {
+        if matches!(tile, TileKind::Water) {
+            distances[index] = 0;
+            water[index] = 1.0;
+            queue.push_back(index);
+        }
+    }
+
+    while let Some(index) = queue.pop_front() {
+        let distance = distances[index];
+        let (x, y) = xy_from_index(index, config.width);
+
+        if x > 0 {
+            let neighbor_index = tile_index(x - 1, y, config.width);
+            if distances[neighbor_index] > distance + 1 {
+                distances[neighbor_index] = distance + 1;
+                queue.push_back(neighbor_index);
+            }
+        }
+        if x + 1 < config.width {
+            let neighbor_index = tile_index(x + 1, y, config.width);
+            if distances[neighbor_index] > distance + 1 {
+                distances[neighbor_index] = distance + 1;
+                queue.push_back(neighbor_index);
+            }
+        }
+        if y > 0 {
+            let neighbor_index = tile_index(x, y - 1, config.width);
+            if distances[neighbor_index] > distance + 1 {
+                distances[neighbor_index] = distance + 1;
+                queue.push_back(neighbor_index);
+            }
+        }
+        if y + 1 < config.height {
+            let neighbor_index = tile_index(x, y + 1, config.width);
+            if distances[neighbor_index] > distance + 1 {
+                distances[neighbor_index] = distance + 1;
+                queue.push_back(neighbor_index);
+            }
+        }
+    }
+
+    for (index, tile) in tiles.iter().enumerate() {
+        if matches!(tile, TileKind::Water) {
+            water[index] = 1.0;
+            continue;
+        }
+
+        let distance = distances[index];
+        if distance == usize::MAX {
+            water[index] = settings.min_water_content;
+        } else {
+            let content = 1.0 - settings.water_decay_per_tile * distance as f32;
+            water[index] = content.clamp(settings.min_water_content, 1.0);
+        }
+    }
+
+    water
+}
+
 fn carve_watering_hole(
     tiles: &mut [TileKind],
     config: &TilemapConfig,
@@ -226,6 +352,29 @@ fn carve_watering_hole(
 
 fn tile_index(x: usize, y: usize, width: usize) -> usize {
     y * width + x
+}
+
+fn xy_from_index(index: usize, width: usize) -> (usize, usize) {
+    (index % width, index / width)
+}
+
+fn grow_grass(
+    time: Res<Time>,
+    sun: Res<SunLight>,
+    settings: Res<GrassGrowthSettings>,
+    mut query: Query<&mut GrassTile>,
+) {
+    let delta = time.delta_seconds();
+    if delta <= 0.0 {
+        return;
+    }
+
+    let brightness = sun.brightness.clamp(0.0, 1.0);
+
+    for mut grass in &mut query {
+        let growth = settings.base_growth_rate * grass.water_content * brightness * delta;
+        grass.grass_length = (grass.grass_length + growth).clamp(0.0, settings.max_grass_length);
+    }
 }
 
 #[cfg(test)]
@@ -258,13 +407,7 @@ mod tests {
 
         carve_watering_hole(&mut tiles, &config, 2, 2, 1);
 
-        let expected_water_positions = [
-            (2, 2),
-            (1, 2),
-            (3, 2),
-            (2, 1),
-            (2, 3),
-        ];
+        let expected_water_positions = [(2, 2), (1, 2), (3, 2), (2, 1), (2, 3)];
 
         for &(x, y) in &expected_water_positions {
             let index = tile_index(x, y, config.width);
@@ -284,14 +427,7 @@ mod tests {
 
         carve_watering_hole(&mut tiles, &config, 0, 0, 2);
 
-        let expected_water_positions = [
-            (0, 0),
-            (1, 0),
-            (0, 1),
-            (1, 1),
-            (2, 0),
-            (0, 2),
-        ];
+        let expected_water_positions = [(0, 0), (1, 0), (0, 1), (1, 1), (2, 0), (0, 2)];
 
         for &(x, y) in &expected_water_positions {
             let index = tile_index(x, y, config.width);
@@ -311,9 +447,7 @@ mod tests {
 
         let tiles = generate_tiles(&config);
         assert_eq!(tiles.len(), config.width * config.height);
-        assert!(tiles
-            .iter()
-            .all(|tile| matches!(tile, TileKind::Grass)));
+        assert!(tiles.iter().all(|tile| matches!(tile, TileKind::Grass)));
     }
 
     #[test]
@@ -326,5 +460,40 @@ mod tests {
 
         let tiles = generate_tiles(&config);
         assert!(tiles.is_empty());
+    }
+
+    #[test]
+    fn compute_water_content_decreases_with_distance() {
+        let config = test_config(5, 1);
+
+        let settings = GrassGrowthSettings {
+            water_decay_per_tile: 0.3,
+            ..GrassGrowthSettings::default()
+        };
+
+        let mut tiles = vec![TileKind::Grass; 5];
+        tiles[0] = TileKind::Water;
+
+        let water_levels = compute_water_content(&config, &settings, &tiles);
+
+        assert_eq!(water_levels.len(), 5);
+        assert!((water_levels[0] - 1.0).abs() < f32::EPSILON);
+        assert!(water_levels[1] > water_levels[2]);
+        assert!((water_levels[4] - settings.min_water_content).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn compute_water_content_defaults_to_min_when_no_water() {
+        let config = test_config(4, 2);
+        let settings = GrassGrowthSettings::default();
+        let tiles = vec![TileKind::Grass; config.width * config.height];
+
+        let water_levels = compute_water_content(&config, &settings, &tiles);
+
+        assert!(
+            water_levels
+                .iter()
+                .all(|level| (level - settings.min_water_content).abs() < f32::EPSILON)
+        );
     }
 }
